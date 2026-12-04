@@ -1,0 +1,69 @@
+# FollowUp Desk with Docker Compose.
+#
+# Two ways to run it:
+#   1. Local database (nothing to set up):
+#        docker compose up --build
+#   2. Supabase database (set DATABASE_URL and DB_SSL_CA in .env first — see .env.docker.example):
+#        docker compose up --build --no-deps app        # --no-deps: don't start the local db
+#
+# Then open http://localhost:8080/support (customers) and http://localhost:8080/login (agents).
+# Stop with Ctrl+C, or `docker compose down` (add -v to also delete the local database's data).
+#
+# Compose reads values like ${DATABASE_URL} from a file named .env next to this one.
+
+name: followup-desk
+
+services:
+  # Local PostgreSQL. Not used when you run with --no-deps against Supabase.
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: followup
+      POSTGRES_PASSWORD: followup
+      POSTGRES_DB: followup
+    ports:
+      - "5432:5432" # so tools on your machine (psql, npm test) can reach it too
+    volumes:
+      - db-data:/var/lib/postgresql/data # data survives restarts; `docker compose down -v` deletes it
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U followup -d followup"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
+    image: followup-desk:${APP_VERSION:-local}
+    ports:
+      - "8080:3000" # your machine's port 8080 → the container's port 3000
+    environment:
+      # ↓↓ The database. Empty or unset = the local `db` service above. For Supabase, set it in .env.
+      DATABASE_URL: ${DATABASE_URL:-postgres://followup:followup@db:5432/followup}
+      # Path INSIDE the container to the database's CA certificate (Supabase: /app/certs/supabase-ca.crt).
+      DB_SSL_CA: ${DB_SSL_CA:-}
+      AUTH_SECRET: ${AUTH_SECRET:-local-only-secret-change-me}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-password-123}
+      PUBLIC_BASE_URL: http://localhost:8080
+      AI_PROVIDER: fake    # simulated AI; Bedrock needs AWS credentials
+      MAIL_PROVIDER: fake  # simulated email
+      MAIL_FROM: support@example.com
+      INBOUND_DOMAIN: example.com
+    volumes:
+      - ./certs:/app/certs:ro # put supabase-ca.crt in ./certs on your machine; the container sees /app/certs/supabase-ca.crt
+    depends_on:
+      db:
+        condition: service_healthy # wait until Postgres accepts connections (skipped with --no-deps)
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/readyz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  db-data:
